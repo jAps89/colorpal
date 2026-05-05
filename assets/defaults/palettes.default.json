@@ -1,0 +1,31 @@
+{
+  "palette_containers": [
+    {
+      "id": "default",
+      "name": "default"
+    }
+  ],
+  "color_pack_containers": [
+    {
+      "id": "default",
+      "name": "default"
+    }
+  ],
+  "text_object_containers": [
+    {
+      "id": "default",
+      "name": "default"
+    }
+  ],
+  "grid_object_containers": [
+    {
+      "id": "default",
+      "name": "default"
+    }
+  ],
+  "palettes": [],
+  "color_packs": [],
+  "text_objects": [],
+  "grid_objects": []
+}
+

@@ -1,0 +1,10 @@
+{
+  "max_fps": 30,
+  "animation_enabled": true,
+  "force_tier": null,
+  "restore_mode": "restore_last_pal_drawn",
+  "probe_cursor_control": true,
+  "numeric_fallback_always": true,
+  "vs_safeguard": false,
+  "debug_overlay": false
+}

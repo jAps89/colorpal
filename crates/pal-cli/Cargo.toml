@@ -1,0 +1,22 @@
+[package]
+name = "pal-cli"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "pal_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pal"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+pal-core = { path = "../pal-core" }
+pal-render = { path = "../pal-render" }
+pal-runtime = { path = "../pal-runtime" }
+pal-wizard = { path = "../pal-wizard" }
+serde_json.workspace = true
+thiserror.workspace = true

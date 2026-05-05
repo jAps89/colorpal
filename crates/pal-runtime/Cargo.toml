@@ -1,0 +1,13 @@
+[package]
+name = "pal-runtime"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+directories.workspace = true
+pal-core = { path = "../pal-core" }
+pal-render = { path = "../pal-render" }
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

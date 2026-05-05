@@ -1,0 +1,1596 @@
+# palcolor.summary.linux.v1.1
+
+Status: Linux/Rust merge freeze v1.1
+Basis: palcolor.summary6.4 + palcolor.summary.linux.v1
+Goal: Linux/Rust-first direction WITHOUT losing v6.x feature vision.
+
+Core rule of this document:
+
+- v1.1 does NOT replace the old v6.x feature vision.
+- v1.1 re-sorts it into Rust/Linux architecture layers.
+- Nothing from v6.x is deleted unless explicitly marked Obsolete.
+- Complex systems may be non-v0, but remain KEEP.
+
+Terminology:
+
+- CORE v0: should be implemented first.
+- EXTENDED KEEP: feature/design is preserved, but not required for first runnable v0.
+- FUTURE HOOK: design direction preserved, details later.
+- LEGACY/OBSOLETE: historical note only, not active unless explicitly revived.
+
+
+## 1. Zielbild & Scope
+
+pal/colorpal is a Rust-based, Linux-first, ANSI-first terminal effects engine for composable, colored and animated console text.
+
+Use cases:
+
+- headers
+- prompts
+- banners
+- widgets
+- mini terminal scenes
+- text/grid animations
+- decorative terminal effects
+- scripted terminal visual output
+
+Core concepts preserved from v6.x:
+
+- TextObjects as central scene nodes: what is rendered
+- GridObjects/GridTrees as spatial/geometric partitioning: where/how content is distributed
+- Actions[] as animation, ordering and semantic timing system
+- Renderer/Runtime as capability-guarded ANSI frame writer
+- Wizards/Editors with live preview, cursor mode and numeric fallback
+- global, project and session persistence
+- deterministic randomization and reproducible effects
+- optional future advanced grids/effects/interactions
+
+Non-goals for v0:
+
+- not a full TUI framework
+- not a curses replacement
+- no perfect buffer restore
+- no promised scrollback deletion
+- no cross-terminal remote window writing
+- no Windows/VS RawUI dependency in core
+
+
+## 2. Rust-first Architecture
+
+PowerShell is no longer the implementation engine. The old PowerShell specification remains a design source and revision history, but the executable architecture is Rust-first.
+
+Target repo structure:
+
+```text
+pal/
+  Cargo.toml
+
+  crates/
+    pal-core/        # models: TextObject, Palette, ColorPack, GridObject, Action, parser AST
+    pal-render/      # ANSI renderer, buffers, batching, dirty rects later
+    pal-runtime/     # terminal detection, sessions, tiers, event loop, scheduler
+    pal-wizard/      # menus, cursor UI, numeric fallback, context stack
+    pal-cli/         # binary: pal
+
+  assets/
+    defaults/
+      pal.settings.default.json
+      palettes.default.json
+
+  schemas/
+    pal.settings.schema.json
+    pal.objects.schema.json
+    cpal.session.schema.json
+
+  examples/
+    demo.header.json
+    demo.glitch.json
+    demo.grid.quadtree.json
+```
+
+Recommended Rust crates:
+
+```text
+crossterm        # terminal IO, raw mode, cursor, events
+serde            # serialization
+serde_json       # JSON persistence
+schemars         # JSON schema generation
+clap             # CLI
+directories      # XDG paths
+rand             # deterministic seeded RNG
+anyhow           # app errors
+thiserror        # typed library errors
+unicode-width    # KEEP: correct cell width for Unicode
+```
+
+Optional later:
+
+```text
+ratatui          # only if true TUI widgets become useful
+```
+
+Module boundaries:
+
+- pal-core knows no terminal IO.
+- pal-render knows buffers/ANSI/write plans, but no wizard logic.
+- pal-runtime owns terminal detection, session state, event polling and scheduling.
+- pal-wizard owns UI flows, statusline, context stack and fallback input.
+- pal-cli is thin: dispatch, help, load/save, orchestration.
+
+
+## 3. Linux Terminal Runtime
+
+pal is Linux-first and ANSI-first.
+
+Target terminals:
+
+- kitty
+- Konsole
+- WezTerm
+- Alacritty
+- foot
+- GNOME Terminal / VTE family
+- xfce4-terminal / VTE family
+- tmux
+- SSH / unknown ANSI terminals
+- Linux console fallback
+
+Terminal detection via environment:
+
+```text
+KITTY_WINDOW_ID        => kitty
+KONSOLE_VERSION       => Konsole
+WEZTERM_EXECUTABLE    => WezTerm
+ALACRITTY_WINDOW_ID   => Alacritty
+FOOT_VERSION          => foot
+VTE_VERSION           => VTE family
+TMUX                  => tmux layer
+TERM                  => generic capability hint
+COLORTERM=truecolor   => RGB support hint
+```
+
+TerminalKind:
+
+```text
+Kitty
+Konsole
+WezTerm
+Alacritty
+Foot
+Vte
+Tmux
+LinuxConsole
+UnknownAnsi
+Plain
+```
+
+Rules:
+
+- ANSI-first everywhere.
+- kitty-specific features are optional render backend hooks, never core assumptions.
+- Konsole/VTE/WezTerm/Alacritty are treated through ANSI capability probing.
+- tmux is a layer; truecolor/cursor behavior may depend on tmux config.
+- UnknownAnsi must remain safe.
+
+
+## 4. Capability Tiers
+
+Capability tiers are auto-detected and globally limitable.
+
+```text
+Full:
+  RGB truecolor
+  stable cursor control
+  animation allowed
+
+Safe:
+  ANSI 256/16 color
+  animation allowed
+  conservative clear/write
+
+Static:
+  color allowed
+  no animation
+
+Plain:
+  no color
+  no animation
+```
+
+Global settings:
+
+```text
+max_fps
+animation_enabled
+force_tier optional
+probe_cursor_control bool
+numeric_fallback_always bool
+debug_overlay bool
+```
+
+Performance locked rules:
+
+- Terminal rendering is primarily IO-bound.
+- Per frame: one big write or few big writes.
+- Minimize cursor moves.
+- Minimize clears.
+- FPS cap is mandatory.
+- SegmentGrid is default.
+- Upgrade to Ribbon/CharGrid only when Actions require it.
+- Once CharGrid is active, keep it until animation end. No downshift/thrash.
+
+
+## 5. Restore / Buffer / Clear
+
+Linux-first conservative defaults:
+
+```text
+restore_mode = restore_last_pal_drawn
+raw_buffer_capture = false
+scrollback_clear = never
+```
+
+RestoreMode:
+
+```text
+none
+restore_last_pal_drawn
+attempt_buffer_capture    # optional, off by default, best effort only
+```
+
+Rules:
+
+- Buffer capture is off by default.
+- Buffer capture is best effort only.
+- Scrollback deletion is never promised.
+- Clear usually means overwrite/clear rect, not historical deletion.
+- Foreign output written into the same area during animation is not guaranteed restored.
+- v0 remembers controlled area internally and restores only what pal itself last drew.
+
+
+## 6. SessionIdentity instead of Windows/VS WindowIdentity
+
+Windows/VS WindowIdentity is replaced on Linux by SessionIdentity.
+
+v0 writes only to the current terminal session.
+No other terminal window is searched or remotely controlled.
+
+SessionIdentity:
+
+```text
+session_id
+term_kind
+tty_path optional
+shell_pid optional
+pal_pid
+cwd
+project_root optional
+session_start_time
+user_profile_name optional
+capability_cache
+last_seen_heartbeat
+```
+
+Persistence:
+
+```text
+~/.config/pal/pal.settings.json
+~/.local/share/pal/pal.objects.json
+<project>/cpal.session.json
+```
+
+Ghost detection:
+
+- mostly irrelevant in v0 because only current session is used
+- for long animations: heartbeat in runtime state
+- write failure stops animation, marks session unstable and can downgrade tier
+
+EXTENDED KEEP from v6.x:
+
+- conceptual WindowKey / multi-window matching remains historical/optional future only
+- not part of Linux v0 core
+
+
+## 7. CLI / Entry Behavior
+
+Binary:
+
+```text
+pal
+```
+
+Public surface v0:
+
+```text
+pal init
+pal settings get|set|edit
+pal palette list|get|save|delete
+pal colorpack list|get|save|delete
+pal play <name|json|object>
+pal header ...
+pal prompt enable|disable|status
+pal wizard colors|text|effects|grid
+pal debug overlay on|off
+pal -l
+```
+
+Entry behavior:
+
+```text
+pal -l:
+  show tags only, without numbering or selection
+
+pal without args:
+  start Root Wizard
+```
+
+Root Wizard example:
+
+```text
+1. Create Palette
+2. Create ColorPack
+3. Create TextObject
+4. Create GridObject
+5. Play Object
+6. Settings
+```
+
+Direct jump tags:
+
+```text
+pal create palette
+pal create colorpack
+pal create text
+pal create grid
+pal wizard colors
+```
+
+
+## 8. Persistence and Container System
+
+CORE v0 persistence:
+
+```text
+Global settings:
+  ~/.config/pal/pal.settings.json
+
+Global objects:
+  ~/.local/share/pal/pal.objects.json
+
+Project/session:
+  <project>/cpal.session.json
+```
+
+EXTENDED KEEP: Container System from v6.x must not be lost.
+
+TextObject containers:
+
+- startup has at least one container: `default`
+- load flow: choose container first, then object list
+- save flow: choose/create container, then name, then persist
+
+GridObject containers:
+
+- Default GridObjects exist
+- Saved GridObjects exist
+- Text Wizard layout binding can choose:
+  - Default Grid
+  - Saved Grid
+  - Create new grid via grid wizard
+
+AnimationProfiles:
+
+- persistent reusable object
+- owns timing/FPS defaults, sampling mode, seed policy, operation toggles
+- has container system like TextObjects
+
+Global 1-char key rule:
+
+- all non-cursor lists use one-character keys
+- order: 1..9 then a..z
+- applies to containers, object lists, mode lists, palette numeric mode
+
+Garbage-tolerant multi-select:
+
+- input like `1fdsf2gfd3` extracts valid keys in order: 1,2,3
+- invalid characters ignored
+
+
+## 9. Palette / Color Model
+
+Palette has optional FG and optional BG sequences.
+
+```text
+Palette:
+  id
+  name
+  fg_sequence: Option<Vec<ColorOrClear>>
+  bg_sequence: Option<Vec<ColorOrClear>>
+```
+
+ColorOrClear:
+
+```text
+Rgb(r,g,b)
+Ansi256(n)
+Ansi16(n)
+Clear
+```
+
+Valid:
+
+```text
+FG only
+BG only
+FG + BG
+```
+
+Invalid:
+
+```text
+neither FG nor BG
+```
+
+Rules:
+
+- If only FG is filled, only FG is set.
+- If only BG is filled, only BG is set.
+- If both are filled, both are set independently.
+- If both are empty, palette is invalid.
+- No implicit FG -> BG copy in v0.
+
+Optional future explicit mode:
+
+```text
+bg_source = explicit | inherit_fg | invert_fg | none
+```
+
+Clear element:
+
+- `Clear` / `X` is a real sequence element.
+- It means no color / transparent / reset-to-default depending on tier/backend.
+- It is not deletion.
+
+
+## 10. ColorPack System
+
+ColorPack is KEEP from v6.x and must not be reduced to a trivial wrapper.
+
+v1.1 model:
+
+```text
+ColorPack:
+  id
+  name
+  palette_ref optional
+  fg_palette_ref optional
+  bg_palette_ref optional
+  selection_policy optional
+  interpolation_policy optional
+```
+
+Compatibility rule:
+
+- Because Palette can itself contain FG/BG, `palette_ref` can be enough for simple v0.
+- For advanced workflows, ColorPack can also reference separate FG/BG palettes.
+- At least one effective FG or BG source must exist.
+
+TextObject owns:
+
+```text
+color_packs: Vec<ColorPackRef>
+color_pack_selection_policy: Random | Sequence | Static
+```
+
+Selection policy KEEP:
+
+```text
+Random:
+  switch every X seconds or random range X..Y seconds
+
+Sequence:
+  next ColorPack in list order
+  optional reversed
+  optional reverse-with-interval
+
+Static:
+  use chosen pack
+```
+
+Interpolation:
+
+- KEEP as optional effect block
+- not mandatory v0
+- may interpolate between ColorPacks over time
+
+
+## 11. TextObject Core Model
+
+TextObject is a scene node.
+
+```text
+TextObject:
+  id
+  name
+  text
+  refs
+  scopes
+  color_packs
+  color_pack_selection_policy
+  grid_bindings
+  grid_subtrees
+  overflow_policy
+  render_policy
+  run_spec
+  spawn_rules
+  actions: Vec<Action>
+```
+
+Embedded TextObjects:
+
+- visually-only
+- RunSpec ignored
+- no Clear
+- no Next chaining
+- no WaitKey
+- no global target change
+- provide output or modifier/effect layers
+
+Passthrough:
+
+- no global passthrough mode
+- every setting can be passthrough independently
+- explicit child setting wins
+- otherwise parent/default inherited
+
+Passthrough tiers:
+
+```text
+Segment-level
+Ribbon-level
+CharGrid-level
+```
+
+Optional influence KEEP:
+
+```text
+InfluenceRadius: int, default 0
+InfluenceShape: scope_only | bleed_left(n) | bleed_right(n) | bleed_box(...)
+```
+
+Cross-line influence usually implies CharGrid or at least Ribbon/Char representation.
+
+
+## 12. RunSpec / Scene Runner
+
+RunSpec is KEEP and must not be lost.
+
+```text
+RunSpec:
+  animation_style optional
+  duration_ms optional
+  duration_mode
+  interrupt_policy
+  render_target
+  clear_policy
+  restore_mode
+  next optional
+  wait_key optional
+  prompt_placement
+```
+
+DurationMode:
+
+```text
+fixed:
+  wait exactly duration_ms
+
+until_key:
+  wait until key/input policy triggers; duration may be max/open issue
+
+min_fixed_then_key:
+  wait at least duration_ms, then until key/input
+```
+
+InterruptPolicy:
+
+```text
+StopOnInputAvailable
+StopOnResize optional/tier-gated
+None
+```
+
+Scene Runner:
+
+- chain depth limit
+- cycle detection
+- stop-on-input support
+- stop-on-resize optional
+- hard FPS cap
+- embedded objects ignore RunSpec
+
+PromptPlacement:
+
+```text
+new_line
+same_line_redraw
+```
+
+Open detail kept:
+
+- exact DurationMode semantics for until_key
+- supported combinations of RestorePolicy + PromptPlacement
+
+
+## 13. Actions[] as Semantic Timing and Animation System
+
+LOCKED:
+
+Actions[] is the only semantic timing and animation command system.
+
+Actions may contain:
+
+- change effect
+- move order
+- delete/spawn order
+- teleport
+- merge
+- color phase change
+- palette/colorpack switch
+- wait/delay
+- repeat/loop
+- conditional stop
+- refresh/reseed/retarget if needed
+
+```text
+Action:
+  id
+  kind
+  start_at optional
+  duration optional
+  easing optional
+  params
+  requires_representation metadata
+```
+
+GlobalRefreshTimer:
+
+- runtime infrastructure only
+- scheduler/executor only
+- no separate semantic timing
+
+Rule:
+
+```text
+Actions = meaning
+GlobalRefreshTimer = execution/scheduling
+```
+
+EXTENDED KEEP:
+
+- TextObject.RefreshState idea may exist as runtime service
+- if it gains semantic meaning, model it as ActionKind instead
+
+
+## 14. RenderTarget
+
+RenderTarget:
+
+```text
+anchor: Top | Prompt | Cursor
+offset: i32
+width_mode: Full | Columns(n) | Range(left,width)
+height_mode: Auto | Lines(n) | Range(top,height)
+clip_policy
+clear_policy
+restore_policy
+restore_mode
+```
+
+ClearPolicy:
+
+```text
+None
+ClearRect
+ClearAbovePrompt(n)
+ClearScreen       # discouraged / tier-gated
+```
+
+RestorePolicy KEEP:
+
+```text
+LeaveCursorAtBottom
+RestoreCursor       # best effort
+BackToPrompt        # prompt integration / anchor based
+```
+
+Prompt anchor rules:
+
+- PromptRow can be remembered if pal prompt integration is active.
+- Anchor=Prompt references stored PromptRow.
+- Without prompt integration, Anchor=Cursor is safest.
+- Do not use Ctrl+C as a primitive to jump to prompt.
+
+
+## 15. Wizard UX
+
+Every wizard needs cursor mode and numeric fallback.
+
+Cursor Mode:
+
+```text
+Arrow keys
+hjkl optional
+Space = select/apply
+Enter = accept/exit current wizard
+Esc = back
+Del = delete where applicable
+```
+
+Numeric Fallback:
+
+```text
+1..9, a..z one-char keys
+garbage-tolerant input
+Enter with input = apply
+Enter empty = exit/back depending screen
+Esc = back
+```
+
+Global:
+
+- Numeric fallback is mandatory.
+- Cursor control is probed.
+- SSH/tmux/UnknownAnsi must always be usable through numeric mode.
+- Every wizard has statusline directly above promptline.
+
+Naming sanitizer:
+
+```text
+max 10 chars
+allowed: [A-Za-z0-9]
+spaces/special chars ignored or removed
+```
+
+EXTENDED KEEP: Wizard Context Stack
+
+- Wizards can jump into other creation wizards.
+- Caller context is pushed.
+- `Go back` restores caller state.
+- Newly saved palettes/text/grid objects appear immediately in caller lists.
+
+EXTENDED KEEP: Prompt Offset System
+
+- Wizard consists of reorderable elements.
+- Bottom element uses n relative to promptline.
+- Elements above use n_eff relative to the element below.
+- Areas between elements are cleared.
+
+Palette Wizard KEEP:
+
+- Color List + Temp-Palette Slots
+- Space in Color List writes selected color/X into current slot and auto-advances
+- Space in Temp-Palette sets edit cursor to slot
+- Del removes current slot and shifts list
+- 1 Accept, 2 Clear
+- x/X = Clear in numeric mode
+- spaces ignored in numeric entry, not destructive
+- strict RGB tuple textual entry: `(n,n,n)` with optional spaces, exact commas, components <=3 digits
+
+TextObject Wizard KEEP:
+
+- Configure Settings submenu
+- General
+- DefaultGrid
+- Quadtree
+- CharGrid
+- BSP
+- future grid-specific pages
+
+Grid Editor KEEP:
+
+- Set TextObjects mode
+- iterate grid tree
+- x places TextObject by 1-char shortcut
+- subgrid coloring: yellow-ish start, selection remains white/blinking
+
+
+## 16. Parser Grammar v0 final
+
+Goal: simple, implementable, deterministic grammar.
+
+Active v0 token families:
+
+```text
+@abc@              Shortcut/Macro, 1-3 alpha
+&name&             Placeholder, name counts in width
+%name%             Placeholder, name does NOT count in width
+++op:arg++         Operation, e.g. ++wrap:torus++
++%12+              Scope width override, numbers only
+```
+
+Not active in v0:
+
+```text
+&&abc&&
+%%abc%%
++%id+
++c+
+&nline&
+%nline%
+```
+
+These are LEGACY/EXPERIMENTAL and must be documented, but not implemented in v0 unless explicitly revived.
+
+Macro:
+
+```text
+@key@
+key = [A-Za-z]{1,3}
+```
+
+Placeholder:
+
+```text
+&key&
+%key%
+key = [A-Za-z0-9]{1,10}
+```
+
+Operation:
+
+```text
+++name++
+++name:arg++
+name = [A-Za-z][A-Za-z0-9_-]*
+arg = [A-Za-z0-9_.,:-]+
+```
+
+Examples:
+
+```text
+++clip++
+++wrap++
+++wrap:torus++
+++handoff:right++
+++fx:raindrop++
+```
+
+Width override:
+
+```text
++%N+
+N = [0-9]{1,4}
+```
+
+Scope detection:
+
+- Scope is nearest balanced parenthesis group containing the placeholder.
+- If no scope exists, placeholder-scope is the token itself.
+
+Escapes:
+
+```text
+\@  literal @
+\&  literal &
+\%  literal %
+\+  literal +
+\(  literal (
+\)  literal )
+\\  literal \
+```
+
+Scan order:
+
+```text
+1. protect escapes
+2. detect operations ++...++
+3. expand shortcuts @abc@
+4. detect placeholders &name& / %name%
+5. determine nearest balanced (...) scope around placeholder
+6. apply scope width override +%N+
+7. apply overflow/operations
+8. restore escaped literals
+```
+
+Macro expansion:
+
+- max expansion depth required
+- cycle detection required
+- open: whether macro expansions can create new operations
+
+Multiline v0:
+
+- no `&nline&` / `%nline%` in v0
+- placeholder replacement may be multiline
+- each target scope line gets one content line
+- too few lines: fill with spaces
+- too many lines: clip
+
+LEGACY KEEP but inactive:
+
+- `+c+` multiline grouping
+- `&nline&` / `%nline%`
+- `&&...&&`
+- `%%...%%`
+- alpha-only `+%id+`
+
+
+## 17. Overflow
+
+OverflowMode:
+
+```text
+Clip
+Wrap
+Fill
+Handoff
+```
+
+Default:
+
+```text
+Clip
+```
+
+Wrap:
+
+- only explicit via Operation or RenderSetting
+- WrapQueue per cell/scope is allowed
+- details open: FIFO, bounds, drain rules
+
+Fill:
+
+- RenderSetting, not string operator
+- repeats content until scope is filled
+
+Handoff:
+
+- only explicit via Operation
+- passes overflow into neighbor cells/scopes
+- neighbor rules open
+
+
+## 18. Grid System
+
+GridObjects/GridTrees remain core.
+
+Representation levels:
+
+```text
+SegmentGrid:
+  per-line segments, cheap, default
+
+Ribbon:
+  per-line char array, char-precise within line
+
+CharGrid:
+  2D char array, true 2D movement
+
+StaticSplitGrid:
+  2D rectangle cells, cheaper than CharGrid for coarse moves
+
+ShaderGrid:
+  region overlay, e.g. Voronoi coloring without geometry moves
+```
+
+RepChooser:
+
+```text
+Default SegmentGrid
+Upgrade to Ribbon for per-char line effects
+Upgrade to CharGrid for cross-line/diagonal/vertical/2D movement
+Upgrade to StaticSplitGrid for coarse rows/cols cell moves
+ShaderGrid for region-based coloring/effects
+```
+
+LOCKED:
+
+- If any active Action requires CharGrid, whole target upgrades to CharGrid.
+- No downshift during running animation.
+- Actions declare requirement metadata.
+
+Action requirement matrix KEEP:
+
+```text
+lineac:
+  per-segment color cycling -> SegmentGrid
+  per-char wave/jitter/scramble within line -> Ribbon
+
+gridac:
+  coarse rows/cols cell moves -> StaticSplitGrid
+  vertical/diagonal/vortex/gravity/raindrop/random swaps -> CharGrid
+
+shaderac:
+  Voronoi region coloring overlay -> ShaderGrid + underlying rep
+  geometry moves disallowed in pure shader mode
+```
+
+
+## 19. GridSubtrees / Depth Layering
+
+EXTENDED KEEP from v6.x.
+
+TextObject can attach 0..N GridSubtrees.
+
+```text
+GridSubtrees[] order = depth
+Index 0 -> Depth 0
+Index 1 -> Depth 1
+...
+```
+
+Wizard subtree management:
+
+- list
+- add
+- remove
+- rename
+- reorder up/down
+
+Override semantics:
+
+- subtrees grouped by scope and depth
+- higher depth overrides lower depth
+- segment under grid approximation: segment-overrides if partially under higher grid cell
+- CharTree override: per char
+
+Conflict policy:
+
+```text
+FirstWins
+RandomWins seeded
+```
+
+Open:
+
+- exact partial-overlap rule for heterogeneous grids: centroid/majority/any-overlap
+
+
+## 20. DefaultGrid / Quadtree / BSP / Voronoi / Puzzle
+
+DefaultGrid:
+
+- arbitrary rows x cols
+- not power-of-two limited
+- remainder/rounding definable
+
+Quadtree Editor:
+
+```text
+1..4 = enter child
+s = subdivide
+b = up/back
+c = undo
+v = redo
+```
+
+Quadtree Pattern:
+
+```text
+1 = vertical split L->R
+2 = vertical split R->L
+3 = horizontal split T->B
+4 = horizontal split B->T
+```
+
+No conflict because contexts are separate:
+
+```text
+QuadtreeEditorLog != QuadtreePatternSpec
+```
+
+Quadtree KEEP:
+
+- initial state: 2x2 depth1
+- command-string language
+- invalid input removed + statusline feedback
+- cursor editor
+- RefQuadPos persists across cursor leaving/re-entering scope
+- Pairing by `(width,height)`, stable order `(y,x,leafId)`, pair `(0,1),(2,3)`
+- odd leftover unpaired
+- optional scope-aware pairing
+- OrderedPairs / RandomPairs seeded
+- MergeCells: adjacent equal-size rectangles grouped post-process
+- IrregularQuadtreeGrid from command log
+- StratifiedQuadtreeGrid from same depth-counts but different seeded positions
+- randomize digits in log while preserving s/b sequence
+- Equal-Size Generator: target leaf size/depth, count, distribution spread/cluster/mirror
+
+BSP KEEP:
+
+- static only
+- dot-field editor
+- cursor move, Space places splits
+- freeform orientation via cursor direction
+- alternating mode optional
+- unequal leaves interact by SizeBuckets
+
+Voronoi KEEP:
+
+- Shader overlay approximation on Segment/Cell grids
+- True Voronoi on CharGrid
+- future region-border interactions
+
+Puzzle Grid FUTURE HOOK:
+
+- sliding puzzle with empty slot
+- swap puzzle with equal-size blocks
+- dynamic merge/split optional
+
+
+## 21. Nested Grid Node Graph and Inter-Tree Ops
+
+EXTENDED KEEP.
+
+GridTrees can be nested:
+
+- Quadtree
+- CharTree
+- BSPTree
+- DefaultGrid
+
+Inter-tree operations:
+
+Quadtree <-> CharTree:
+
+- Quadtree can transfer a quad or combined quads into CharTree
+- defined CharScope can behave like a quad for interactions
+
+BSP <-> CharTree:
+
+- analogous projection onto CharScope
+
+BSP <-> Quadtree:
+
+- interactions only with equal border length or same quad size
+
+Combined Quads:
+
+- temporary combination of quads into larger quads during operations
+- depth remains node layer order
+
+
+## 22. Splitting / Temp TextObjects / Merge
+
+EXTENDED KEEP.
+
+Splitting trigger:
+
+- splitting occurs only when target cell contains a child GridNode
+- recursion allowed but limited by MaxSplitDepth
+- MaxSplitDepth = 0 means only single temp split
+
+Split mapping policies:
+
+```text
+AreaFill default
+ReadOrder row-major
+CharProjection optional override
+```
+
+CharProjection rule:
+
+- normal grids use AreaFill/ReadOrder
+- CharGrid without CharProjection treats selected scope like a cell
+- CharGrid with CharProjection maps each char by coordinate
+
+Determinism:
+
+```text
+SplitKey = Hash(parentTextObjectId, targetGridNodePath, splitPolicy, ...)
+SplitCount + SplitOrder deterministic
+```
+
+Spawn in same scope:
+
+- root/parent spawns new TextObject
+- same split plan is applied
+
+Spawn after timer KEEP:
+
+- TextObject can spawn another TextObject after timer even without classic animation
+- should be ActionKind or SpawnRule trigger
+
+Reassembly / Merge:
+
+- no large reassembly system as mandatory core
+- minimal implicit merge if all SplitParts land in common matching scope and split-scope is deleted
+- optional TeleportMerge Action
+
+TeleportMerge:
+
+- ignored if not split
+- finds merge target scope
+- displaces other objects if policy allows
+- teleports SplitParts into target
+- overflow policy decides smaller/larger target behavior
+
+
+## 23. Runtime: GridObject Spawn/Delete
+
+EXTENDED KEEP.
+
+TextObject may have optional GridObjectRef and can:
+
+- delete SubgridObject in own cell
+- spawn new Subgrid from referenced GridObject
+- modify temporary runtime GridTree only
+- not modify saved templates unless explicitly saved
+
+
+## 24. Motion System
+
+EXTENDED KEEP.
+
+MotionPlan supports:
+
+- spawn at edge or relative coords
+- horizontal / vertical / diagonal / custom dx/dy
+- curve/circle approximations
+- idle steps
+- chained orders
+- depth layering
+- depth 0 top or configurable policy
+- tie-break random or deterministic by id
+- coverage inclusion: touch mode or percent threshold
+
+Whole-object move:
+
+- cheap sprite mode
+- subnode can remain static internally while parent interacts externally
+
+Open:
+
+- exact rules for cell interactions vs whole-object motion
+- collision / overlap policies
+
+
+## 25. Effects and Interactions
+
+Effect taxonomy KEEP:
+
+- transition: fade, dissolve, fall-through
+- glitch/corruption
+- color field: wave, jitter
+- geometry: move, swap, shift
+- masking / holes
+- rain / rays / trickle effects
+
+Same-size cell effects KEEP:
+
+- equal side length or equal area
+- adjacent / non-adjacent subcategories
+
+Border-based adjacent effects KEEP:
+
+- equal border length matters
+- non-border direction indexed as lines/cols behind border
+
+Tie-break policies:
+
+```text
+ByDepth
+Random
+CreationOrder
+```
+
+Voronoi border FUTURE HOOK:
+
+- chars/colors trickle or vortex across region borders
+- all directions possible
+- required rep likely CharGrid
+
+Ant Rays / Sunrays FUTURE HOOK:
+
+- nested TextObject starts empty
+- chars move outward like rays, or reverse inward
+- straight or curved via circle-segment chain
+- per-step timer
+- optional fade/dissolve end
+
+
+## 26. RNG / Determinism
+
+Default deterministic seed:
+
+```text
+seed = hash(project_root + object_id + action_id + user_seed)
+```
+
+Optional preview/non-repro:
+
+```text
+session_seed = random at session start
+```
+
+Rules:
+
+- runtime randomization must not mutate persistent objects
+- randomization affects runtime selection/state
+- user_seed enables reproducibility
+
+KEEP from v6.x:
+
+- stable-but-not-identical-across-objects/windows remains a design consideration
+- seed components may be extended later
+
+
+## 27. Decisions Resolved in linux.v1/v1.1
+
+Resolved:
+
+```text
+Palette model:
+  Palette has optional FG and optional BG.
+  FG only, BG only, FG+BG valid.
+  both empty invalid.
+
+Timing:
+  Actions[] is semantic timing.
+  GlobalRefreshTimer is scheduler only.
+
+Shortcut syntax:
+  @abc@ final for Macro/Shortcut.
+  &abc& is Placeholder, not Shortcut.
+
+Percent syntax:
+  %abc% is Placeholder without width count.
+  no %%abc%% in v0.
+
+Width override:
+  +%N+ is width override only.
+  no +%id+ in v0.
+
+Operations:
+  ++op:arg++ with readable args.
+  alpha-only restriction removed.
+
+Quadtree digits:
+  editor digits and pattern digits are separate contexts.
+
+Restore/buffer:
+  best effort; capture off by default.
+
+WindowIdentity:
+  Linux uses SessionIdentity/TTY/Terminal env.
+  no Windows/VS matching in v0.
+
+Wizard fallback:
+  Numeric fallback mandatory.
+```
+
+
+## 28. Legacy / Obsolete / Historical
+
+Historical names:
+
+- TextColor Object -> ColorProfile -> ColorPack
+- palcolor.ps1 -> colorpal.ps1 was old PS rename note
+- helpers.ps1 -> helperpal.ps1 old PS rename note
+
+Obsolete for v0 active grammar:
+
+```text
+&&abc&&
+%%abc%%
++%id+
++c+
+&nline&
+%nline%
+```
+
+Obsolete implementation direction:
+
+- PowerShell module as primary engine
+- C#/.NET hotpath as required companion
+- RawUI buffer capture as normal feature
+- VS/Windows terminal as primary target
+
+KEEP as design history only:
+
+- old PowerShell repo structure
+- VS-specific safeguard names
+- WindowKey resolution algorithm
+
+
+## 29. Still Open after linux.v1.1
+
+Parser:
+
+- macro recursion depth exact value
+- whether macro expansion can create operations
+- error reporting for broken tokens
+- multiline explicit grouping beyond v0
+- inline placeholder override syntax revival or replacement
+
+Rendering:
+
+- dirty rect / diff redraw strategy
+- Unicode width and grapheme cluster handling
+- emoji/wide chars in CharGrid
+- exact ClearRect behavior across terminals
+
+Runtime:
+
+- StopOnResize reliability by terminal
+- tmux truecolor detection
+- raw mode only for wizards or also previews
+- background animation behavior
+
+Persistence:
+
+- object schema versioning
+- migration policy from old formats
+- container file split vs single pal.objects.json
+
+Grid:
+
+- WrapQueue FIFO vs other strategy
+- Handoff neighbor rules
+- MergeCells vs CombinedQuads boundary
+- Voronoi border rules
+- Puzzle grid rules
+- stratified reconstruction seed/order details
+
+Wizard:
+
+- context stack snapshot depth
+- palette editor exact keymap final implementation
+- textobject editor minimal v0 scope
+- visual layout/prompt offset exact bounds
+
+Effects:
+
+- Action requirement matrix finalization
+- concrete ActionKind list
+- whole-object move vs cell interactions
+- interaction rules for nested grids
+
+Scene/RunSpec:
+
+- DurationMode until_key hard cap semantics
+- StopOnResize implementation
+- RestorePolicy + PromptPlacement supported combos
+
+
+## 30. Minimal v0 Implementation Plan
+
+Phase 1: Core Data
+
+```text
+Settings
+SessionIdentity
+Palette
+ColorPack basic
+TextObject basic
+Action basic
+RenderTarget
+Parser AST
+Container metadata basic
+```
+
+Phase 2: Parser v0
+
+```text
+escapes
+@abc@
+&name&
+%name%
+++op:arg++
++%N+
+scope detection
+basic replacement
+```
+
+Phase 3: Renderer
+
+```text
+ANSI truecolor writer
+ANSI fallback writer
+RenderBuffer batching
+ClearRect
+restore_last_pal_drawn
+```
+
+Phase 4: Runtime
+
+```text
+terminal detection
+capability tier
+fps cap
+event poll
+stop on input
+session file
+scheduler for Actions
+```
+
+Phase 5: CLI
+
+```text
+pal init
+pal palette list/save/get
+pal colorpack list/save/get
+pal play file/object
+pal debug overlay
+```
+
+Phase 6: Wizard v0
+
+```text
+root wizard
+palette wizard
+colorpack wizard basic
+numeric fallback
+cursor mode if stable
+statusline
+context stack minimal
+```
+
+Phase 7: Animation v0
+
+```text
+Actions executor
+simple color cycle
+simple movement
+simple glitch/fade
+representation requirements
+```
+
+Phase 8: Extended KEEP migration
+
+```text
+containers full
+RunSpec full
+GridSubtrees
+Quadtree advanced
+Splitting
+MotionPlan
+advanced effects hooks
+```
+
+
+## 31. Non-loss Checklist
+
+The following v6.x concepts are preserved in v1.1:
+
+```text
+[KEEP] Container System
+[KEEP] AnimationProfiles
+[KEEP] ColorPack advanced selection policy
+[KEEP] ColorPack interpolation hook
+[KEEP] RunSpec / DurationMode / WaitKey / Next / PromptPlacement
+[KEEP] RenderTarget RestorePolicy
+[KEEP] Wizard Context Stack
+[KEEP] Prompt Offset System
+[KEEP] Palette Wizard detailed UX
+[KEEP] RGB tuple textual entry
+[KEEP] TextObject grid-specific settings wizard
+[KEEP] Grid editor Set TextObjects mode
+[KEEP] GridSubtrees / Depth Layering
+[KEEP] Action Requirement Matrix
+[KEEP] Quadtree Pairing
+[KEEP] Quadtree Stratified Rebuild
+[KEEP] Quadtree Log Mutation
+[KEEP] Equal-Size Generator
+[KEEP] BSP editor concept
+[KEEP] Voronoi modes
+[KEEP] Puzzle grid hook
+[KEEP] Nested Grid Node Graph
+[KEEP] Inter-Tree Ops
+[KEEP] Combined Quads
+[KEEP] Splitting / Temp TextObjects
+[KEEP] SplitKey determinism
+[KEEP] Spawn after timer
+[KEEP] TeleportMerge
+[KEEP] GridObject spawn/delete by TextObject
+[KEEP] MotionPlan
+[KEEP] Whole-object move
+[KEEP] Same-size cell effects
+[KEEP] Border-based interactions
+[KEEP] Voronoi border interaction hook
+[KEEP] Ant Rays / Sunrays hook
+[KEEP] InfluenceRadius / InfluenceShape
+```
+
+Implementation priority may change, but these are not deleted.

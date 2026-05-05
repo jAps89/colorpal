@@ -1,0 +1,6 @@
+[package]
+name = "pal-wizard"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
