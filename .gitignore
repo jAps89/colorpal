@@ -1,2 +1,9 @@
+<<<<<<< HEAD
 /target
 
+=======
+**/bin/
+**/obj/
+.vs/
+TestResults/
+>>>>>>> b9f016631e39a7c78ca6f14c39b5b3816f68bfeb

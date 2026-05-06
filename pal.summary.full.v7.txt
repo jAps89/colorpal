@@ -1,0 +1,241 @@
+PAL – Unified Canonical Summary (Engine + Wrapper Architecture) Version:
+v7.0 Unified Cross-Platform Contract
+
+================================================================ VISION
+================================================================
+
+pal is a deterministic, composable, console-rendering system for
+structured text, color animation, grid-based geometry and scene
+orchestration.
+
+It is now defined as:
+
+    Engine-first.
+    Wrapper-thin.
+    Terminal-agnostic.
+    Deterministic.
+    Cross-platform.
+
+The console is a render target. The engine owns the system.
+
+================================================================
+ARCHITECTURE OVERVIEW
+================================================================
+
+palcore (Engine – authoritative system)
+
+Responsibilities:
+
+-   TextObject model
+-   ColorPack / Palette system
+-   GridTrees (DefaultGrid, Quadtree, BSP, CharGrid, Voronoi)
+-   Recursive splitting + deterministic SplitKey
+-   Spawn + re-application of split plans
+-   Action system (single timing source)
+-   Requirement matrix → Representation chooser
+-   Representation levels: SegmentGrid → Ribbon → StaticSplitGrid →
+    CharGrid → ShaderGrid
+-   RenderBuffer composition (batched ANSI writes)
+-   Deterministic RNG + seed policy
+-   Capability tier enforcement
+-   Frame generation OR full animation loop
+
+Wrappers (Bash / PowerShell / Future Shells)
+
+Responsibilities:
+
+-   Locate and execute engine binary
+-   Detect terminal capabilities
+-   Integrate into prompt system
+-   Handle alternate screen for play mode
+-   Provide ergonomic CLI surface
+-   Pass tier + environment hints to engine
+
+Wrappers MUST NOT:
+
+-   Reimplement grid logic
+-   Reimplement splitting
+-   Duplicate engine algorithms
+
+================================================================
+EXECUTION MODES
+================================================================
+
+1)  Frame Mode (Prompt Safe) palcore frame
+    -   Outputs exactly one frame
+    -   No loop
+    -   Safe for prompt injection
+2)  Play Mode (Animation Session) palcore play
+    -   Wrapper enters alternate screen
+    -   Engine runs loop
+    -   Stops on key (non-consuming)
+    -   Clean restore
+3)  Render Mode palcore render
+    -   Raw ANSI output
+    -   No control logic
+
+================================================================ DATA
+MODEL (ENGINE-OWNED)
+================================================================
+
+Palette (persisted) - Sequence of colors (RGB or ConsoleColor
+fallback) - Clear entry “X” supported
+
+ColorPack - FGPaletteRef (nullable) - BGPaletteRef (nullable) - At least
+one required - SelectionPolicy: Random | Sequence | Reverse |
+Interval-based
+
+TextObject - Text / Refs / Scopes - ColorPacks[] - OverflowMode: Clip
+(default) | Wrap | Fill - Actions[] (single timing/command source) -
+GridBindings - RunSpec - Optional GridSubtrees[] (Depth override model)
+
+GridObject - DefaultGrid (rows × cols, arbitrary) - Quadtree - BSP
+(static) - CharGrid - Voronoi (shader or true) - Puzzle (future hook)
+
+================================================================
+SPLITTING CONTRACT (LOCKED)
+================================================================
+
+Trigger: - Splitting occurs only when target cell contains child
+GridNode.
+
+Policies: - AreaFill (default) - ReadOrder - CharProjection (override
+only)
+
+Determinism: SplitKey = Hash(parentId + gridPath + policy + …)
+
+Spawn: - Re-applies same split plan - Identity stable
+
+Merge: - Implicit merge if all split parts converge - Optional
+TeleportMerge action
+
+================================================================ ACTIONS
+SYSTEM (LOCKED)
+================================================================
+
+Actions[] is the single timing + command source.
+
+All ordered behavior lives here: - Change effects - Move orders - Spawn
+/ delete - Teleport / merge - Retarget - Refresh triggers (future merge
+resolution)
+
+No independent timers per feature.
+
+================================================================
+REPRESENTATION SYSTEM (LOCKED)
+================================================================
+
+Default = SegmentGrid
+
+Upgrade Rules: - Ribbon if per-char intra-line needed - StaticSplitGrid
+for coarse 2D cell ops - CharGrid for full 2D char movement - ShaderGrid
+for region overlays
+
+Upgrade is monotonic. No downgrade during animation.
+
+================================================================
+CAPABILITY TIERS (WRAPPER-DETECTED)
+================================================================
+
+FULL: - RGB + animation + alt-screen
+
+SAFE: - 256-color fallback
+
+STATIC: - Single frame only
+
+PLAIN: - No color
+
+Engine respects tier deterministically.
+
+================================================================ RENDER
+PRINCIPLES (LOCKED)
+================================================================
+
+-   One batched ANSI write per frame
+-   Minimal cursor movement
+-   Anchor-based RenderTarget
+-   RestoreMode: none restore_last_pal_drawn (default)
+    attempt_rawui_buffer_capture (best effort)
+
+Alternate screen strongly recommended in play mode.
+
+================================================================ PROMPT
+INTEGRATION (GENERIC)
+================================================================
+
+Rules:
+
+-   Never consume user input
+-   Never break line editing
+-   Frame mode only for prompt
+-   Use anchor row logic
+
+Bash: - PROMPT_COMMAND hook
+
+PowerShell: - prompt function override
+
+================================================================
+TERMINAL STRATEGY
+================================================================
+
+ANSI-first compatibility:
+
+-   24-bit RGB
+-   Cursor addressing
+-   Alternate screen
+-   Resize detection
+-   Non-blocking key detection
+
+Terminal brand (Kitty, Konsole, Windows Terminal, etc.) is irrelevant to
+engine logic.
+
+Wrappers may expose advanced capabilities later.
+
+================================================================
+PERFORMANCE CONTRACT
+================================================================
+
+-   Console rendering is I/O bound
+-   Performance comes from fewer writes
+-   Frame batching mandatory
+-   FPS cap enforced
+-   Deterministic RNG
+-   Split identity stable across sessions if seed stable
+
+================================================================
+INSTALLATION MODEL
+================================================================
+
+Engine: - Self-contained .NET build OR runtime-dependent build
+
+Wrappers: - Linux: ~/.local/bin/pal - Windows: user profile path
+
+Global config: ~/.pal/
+
+Project session: cpal.session.json
+
+================================================================ OPEN
+ISSUES (RETAINED)
+================================================================
+
+-   GlobalRefreshTimer vs Actions merge design
+-   Placeholder grammar final freeze
+-   WrapQueue semantics details
+-   Voronoi border interaction contract
+-   Puzzle grid rules
+-   Seed policy finalization
+-   Advanced restore reliability per host
+-   GridSubtrees overlap resolution refinement
+
+================================================================
+CONCLUSION
+================================================================
+
+pal is no longer a PowerShell-only system.
+
+It is a platform-neutral engine with thin console-specific wrappers.
+
+All complex logic is centralized. All consoles behave identically.
+Rendering is deterministic. Architecture remains intact.
+
+Engine-first. Wrapper-thin. Console-agnostic.
