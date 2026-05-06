@@ -23,9 +23,88 @@
       "name": "default"
     }
   ],
-  "palettes": [],
-  "color_packs": [],
-  "text_objects": [],
-  "grid_objects": []
+  "palettes": [
+    {
+      "id": "default",
+      "name": "default",
+      "fg_sequence": [
+        {
+          "rgb": [
+            17,
+            34,
+            51
+          ]
+        }
+      ],
+      "bg_sequence": null
+    }
+  ],
+  "color_packs": [
+    {
+      "id": "default",
+      "name": "default",
+      "palette_ref": "default",
+      "fg_palette_ref": null,
+      "bg_palette_ref": null,
+      "selection_policy": "static",
+      "interpolation_policy": null
+    }
+  ],
+  "text_objects": [
+    {
+      "id": "hello",
+      "name": "hello",
+      "text": "Hello",
+      "refs": [],
+      "scopes": [],
+      "color_packs": [
+        {
+          "id": "default"
+        }
+      ],
+      "color_pack_selection_policy": "static",
+      "grid_bindings": [],
+      "grid_subtrees": [],
+      "overflow_policy": "clip",
+      "render_policy": {
+        "prefer_char_grid": false
+      },
+      "run_spec": null,
+      "spawn_rules": [],
+      "actions": []
+    }
+  ],
+  "grid_objects": [],
+  "randomizer_profiles": [
+    {
+      "name": "matrix",
+      "action_pool": [
+        "blink",
+        "wave-horizontal",
+        "shift-left",
+        "shift-right"
+      ],
+      "interval_range": {
+        "min": 1,
+        "max": 3
+      },
+      "start_range": {
+        "min": 0,
+        "max": 6
+      },
+      "duration_range": {
+        "min": 2,
+        "max": 12
+      },
+      "duration_optional": true,
+      "action_count_range": {
+        "min": 1,
+        "max": 3
+      },
+      "phase_offset_range": {
+        "min": 1,
+        "max": 120
+      }
+    }
+  ]
 }
-

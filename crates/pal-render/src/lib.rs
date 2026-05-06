@@ -1,7 +1,7 @@
 use pal_core::{
-    Anchor, CapabilityTierName, ClearPolicy, ClipPolicy, ColorOrClear, HeightMode,
-    MaterializedDocument, OverflowMode, RenderTarget, RestoreMode, RestorePolicy, RunSpec,
-    ScopeOverflowApplication, WidthMode,
+    Action, ActionKind, Anchor, CapabilityTierName, ClearPolicy, ClipPolicy, ColorOrClear,
+    HeightMode, MaterializedDocument, OverflowMode, RenderTarget, RestoreMode, RestorePolicy,
+    RunSpec, ScopeOverflowApplication, WidthMode,
 };
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -46,6 +46,31 @@ pub struct TextFrameSpec {
     pub cycle_sequences: bool,
     pub placement: RenderPlacement,
     pub overflow_applications: Vec<ScopeOverflowApplication>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MotionDirection {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MotionActionKind {
+    Shift(MotionDirection),
+    BounceHorizontal,
+    BounceVertical,
+    Blink,
+    WaveHorizontal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActionMotionSpec {
+    pub kind: MotionActionKind,
+    pub interval: usize,
+    pub start: usize,
+    pub duration: Option<usize>,
 }
 
 impl From<&StaticRenderSpec> for TextFrameSpec {
@@ -205,12 +230,40 @@ pub fn compose_static_frame(spec: &StaticRenderSpec) -> RenderFrame {
 }
 
 pub fn compose_text_scene(spec: &TextFrameSpec) -> RenderScene {
+    compose_text_scene_with_phase(spec, 0)
+}
+
+pub fn compose_text_scene_with_phase(spec: &TextFrameSpec, sequence_phase: usize) -> RenderScene {
     RenderScene {
-        frames: vec![compose_text_frame(spec)],
+        frames: vec![compose_text_frame_with_phase(spec, sequence_phase)],
     }
 }
 
+pub fn compose_text_scene_with_phase_and_actions(
+    spec: &TextFrameSpec,
+    actions: &[ActionMotionSpec],
+    sequence_phase: usize,
+) -> RenderScene {
+    let transformed_text = apply_motion_actions_to_text(&spec.text, actions, sequence_phase);
+    compose_text_scene_with_phase(
+        &TextFrameSpec {
+            text: transformed_text,
+            fg_sequence: spec.fg_sequence.clone(),
+            bg_sequence: spec.bg_sequence.clone(),
+            tier: spec.tier,
+            cycle_sequences: spec.cycle_sequences,
+            placement: spec.placement.clone(),
+            overflow_applications: spec.overflow_applications.clone(),
+        },
+        sequence_phase,
+    )
+}
+
 pub fn compose_text_frame(spec: &TextFrameSpec) -> RenderFrame {
+    compose_text_frame_with_phase(spec, 0)
+}
+
+pub fn compose_text_frame_with_phase(spec: &TextFrameSpec, sequence_phase: usize) -> RenderFrame {
     let mut lines = vec![RenderLine::default()];
     let mut current_style: Option<RenderStyle> = None;
     let mut current_text = String::new();
@@ -226,7 +279,7 @@ pub fn compose_text_frame(spec: &TextFrameSpec) -> RenderFrame {
             continue;
         }
 
-        let next_style = style_at(spec, index);
+        let next_style = style_at(spec, index, sequence_phase);
         match current_style.as_ref() {
             Some(active_style) if active_style == &next_style => current_text.push(ch),
             _ => {
@@ -268,15 +321,38 @@ pub fn compose_materialized_frame(
     bg_sequence: Option<Vec<ColorOrClear>>,
     cycle_sequences: bool,
 ) -> RenderFrame {
-    compose_text_frame(&TextFrameSpec {
-        text: document.output_lines.join("\n"),
+    compose_materialized_frame_with_phase(
+        document,
+        placement,
+        tier,
         fg_sequence,
         bg_sequence,
-        tier,
         cycle_sequences,
-        placement,
-        overflow_applications: document.overflow_applications.clone(),
-    })
+        0,
+    )
+}
+
+pub fn compose_materialized_frame_with_phase(
+    document: &MaterializedDocument,
+    placement: RenderPlacement,
+    tier: CapabilityTierName,
+    fg_sequence: Option<Vec<ColorOrClear>>,
+    bg_sequence: Option<Vec<ColorOrClear>>,
+    cycle_sequences: bool,
+    sequence_phase: usize,
+) -> RenderFrame {
+    compose_text_frame_with_phase(
+        &TextFrameSpec {
+            text: document.output_lines.join("\n"),
+            fg_sequence,
+            bg_sequence,
+            tier,
+            cycle_sequences,
+            placement,
+            overflow_applications: document.overflow_applications.clone(),
+        },
+        sequence_phase,
+    )
     .with_overflow_mode(document.overflow_mode.clone())
 }
 
@@ -288,15 +364,270 @@ pub fn compose_materialized_scene(
     bg_sequence: Option<Vec<ColorOrClear>>,
     cycle_sequences: bool,
 ) -> RenderScene {
+    compose_materialized_scene_with_phase(
+        document,
+        placement,
+        tier,
+        fg_sequence,
+        bg_sequence,
+        cycle_sequences,
+        0,
+    )
+}
+
+pub fn compose_materialized_scene_with_phase(
+    document: &MaterializedDocument,
+    placement: RenderPlacement,
+    tier: CapabilityTierName,
+    fg_sequence: Option<Vec<ColorOrClear>>,
+    bg_sequence: Option<Vec<ColorOrClear>>,
+    cycle_sequences: bool,
+    sequence_phase: usize,
+) -> RenderScene {
     RenderScene {
-        frames: vec![compose_materialized_frame(
+        frames: vec![compose_materialized_frame_with_phase(
             document,
             placement,
             tier,
             fg_sequence,
             bg_sequence,
             cycle_sequences,
+            sequence_phase,
         )],
+    }
+}
+
+pub fn compose_materialized_scene_with_phase_and_actions(
+    document: &MaterializedDocument,
+    placement: RenderPlacement,
+    tier: CapabilityTierName,
+    fg_sequence: Option<Vec<ColorOrClear>>,
+    bg_sequence: Option<Vec<ColorOrClear>>,
+    cycle_sequences: bool,
+    actions: &[ActionMotionSpec],
+    sequence_phase: usize,
+) -> RenderScene {
+    let transformed_document =
+        apply_motion_actions_to_materialized(document, actions, sequence_phase);
+    compose_materialized_scene_with_phase(
+        &transformed_document,
+        placement,
+        tier,
+        fg_sequence,
+        bg_sequence,
+        cycle_sequences,
+        sequence_phase,
+    )
+}
+
+pub fn extract_motion_actions(actions: &[Action]) -> Vec<ActionMotionSpec> {
+    let mut parsed = Vec::new();
+    for action in actions {
+        let kind = match &action.kind {
+            ActionKind::Custom(name) if name == "shift_left" || name == "shift-left" => {
+                Some(MotionActionKind::Shift(MotionDirection::Left))
+            }
+            ActionKind::Custom(name) if name == "shift_right" || name == "shift-right" => {
+                Some(MotionActionKind::Shift(MotionDirection::Right))
+            }
+            ActionKind::Custom(name) if name == "shift_up" || name == "shift-up" => {
+                Some(MotionActionKind::Shift(MotionDirection::Up))
+            }
+            ActionKind::Custom(name) if name == "shift_down" || name == "shift-down" => {
+                Some(MotionActionKind::Shift(MotionDirection::Down))
+            }
+            ActionKind::Custom(name)
+                if name == "bounce_horizontal" || name == "bounce-horizontal" =>
+            {
+                Some(MotionActionKind::BounceHorizontal)
+            }
+            ActionKind::Custom(name) if name == "bounce_vertical" || name == "bounce-vertical" => {
+                Some(MotionActionKind::BounceVertical)
+            }
+            ActionKind::Custom(name) if name == "blink" => Some(MotionActionKind::Blink),
+            ActionKind::Custom(name) if name == "wave_horizontal" || name == "wave-horizontal" => {
+                Some(MotionActionKind::WaveHorizontal)
+            }
+            _ => None,
+        };
+        let Some(kind) = kind else {
+            continue;
+        };
+
+        let interval = action
+            .params
+            .get("frame_interval")
+            .and_then(|raw| raw.parse::<usize>().ok())
+            .filter(|value| *value > 0)
+            .unwrap_or(1);
+        let start = action
+            .params
+            .get("frame_start")
+            .and_then(|raw| raw.parse::<usize>().ok())
+            .unwrap_or(0);
+        let duration = action
+            .params
+            .get("frame_duration")
+            .and_then(|raw| raw.parse::<usize>().ok())
+            .filter(|value| *value > 0);
+        parsed.push(ActionMotionSpec {
+            kind,
+            interval,
+            start,
+            duration,
+        });
+    }
+    parsed
+}
+
+pub fn apply_motion_actions_to_text(
+    text: &str,
+    actions: &[ActionMotionSpec],
+    sequence_phase: usize,
+) -> String {
+    let mut lines = text.split('\n').map(|line| line.to_string()).collect();
+    apply_motion_actions_to_lines(&mut lines, actions, sequence_phase);
+    lines.join("\n")
+}
+
+pub fn apply_motion_actions_to_materialized(
+    document: &MaterializedDocument,
+    actions: &[ActionMotionSpec],
+    sequence_phase: usize,
+) -> MaterializedDocument {
+    let mut transformed = document.clone();
+    apply_motion_actions_to_lines(&mut transformed.output_lines, actions, sequence_phase);
+    transformed
+}
+
+pub fn apply_motion_actions_to_lines(
+    lines: &mut Vec<String>,
+    actions: &[ActionMotionSpec],
+    sequence_phase: usize,
+) {
+    if sequence_phase == 0 || actions.is_empty() {
+        return;
+    }
+
+    for action in actions {
+        apply_action(lines, action, sequence_phase);
+    }
+}
+
+fn apply_action(lines: &mut Vec<String>, action: &ActionMotionSpec, phase: usize) {
+    let Some(active_phase) = active_phase_for_action(phase, action) else {
+        return;
+    };
+
+    match action.kind {
+        MotionActionKind::Shift(direction) => {
+            let steps = motion_trigger_count_until_phase(active_phase, action);
+            if steps > 0 {
+                apply_motion(lines, direction, steps);
+            }
+        }
+        MotionActionKind::Blink => {
+            let toggles = motion_trigger_count_until_phase(active_phase, action);
+            if toggles % 2 == 1 {
+                for line in lines {
+                    line.clear();
+                }
+            }
+        }
+        MotionActionKind::BounceHorizontal => {
+            let ticks = motion_trigger_count_until_phase(active_phase, action);
+            if ticks > 0 {
+                let range = 8usize;
+                let offset = bounce_offset(ticks, range);
+                apply_horizontal_offset(lines, offset);
+            }
+        }
+        MotionActionKind::BounceVertical => {
+            let ticks = motion_trigger_count_until_phase(active_phase, action);
+            if ticks > 0 {
+                let range = 4usize;
+                let offset = bounce_offset(ticks, range);
+                apply_vertical_offset(lines, offset);
+            }
+        }
+        MotionActionKind::WaveHorizontal => {
+            let ticks = motion_trigger_count_until_phase(active_phase, action);
+            if ticks > 0 {
+                apply_wave_horizontal(lines, ticks);
+            }
+        }
+    }
+}
+
+fn active_phase_for_action(phase: usize, action: &ActionMotionSpec) -> Option<usize> {
+    if phase < action.start {
+        return None;
+    }
+    if let Some(duration) = action.duration {
+        let last_active = action.start.saturating_add(duration).saturating_sub(1);
+        return Some(phase.min(last_active));
+    }
+    Some(phase)
+}
+
+fn bounce_offset(ticks: usize, range: usize) -> isize {
+    if range <= 1 {
+        return 0;
+    }
+    let period = (range - 1) * 2;
+    let p = ticks % period;
+    if p < range {
+        p as isize
+    } else {
+        (period - p) as isize
+    }
+}
+
+fn apply_horizontal_offset(lines: &mut Vec<String>, offset: isize) {
+    if offset == 0 {
+        return;
+    }
+    if offset > 0 {
+        let spaces = " ".repeat(offset as usize);
+        for line in lines {
+            *line = format!("{spaces}{line}");
+        }
+    } else {
+        let shift = (-offset) as usize;
+        for line in lines {
+            let mut chars = line.chars().collect::<Vec<_>>();
+            for _ in 0..shift {
+                if chars.is_empty() {
+                    break;
+                }
+                chars.remove(0);
+            }
+            *line = chars.into_iter().collect();
+        }
+    }
+}
+
+fn apply_vertical_offset(lines: &mut Vec<String>, offset: isize) {
+    if lines.is_empty() || offset == 0 {
+        return;
+    }
+    if offset > 0 {
+        for _ in 0..offset as usize {
+            lines.insert(0, String::new());
+            lines.pop();
+        }
+    } else {
+        for _ in 0..(-offset) as usize {
+            lines.remove(0);
+            lines.push(String::new());
+        }
+    }
+}
+
+fn apply_wave_horizontal(lines: &mut Vec<String>, ticks: usize) {
+    for (line_index, line) in lines.iter_mut().enumerate() {
+        let offset = (ticks + line_index) % 4;
+        *line = format!("{}{}", " ".repeat(offset), line);
     }
 }
 
@@ -306,6 +637,84 @@ pub fn render_scene_to_ansi(scene: &RenderScene) -> String {
         buffer.push_str(render_frame_to_ansi(frame));
     }
     buffer.into_frame()
+}
+
+fn motion_trigger_count_until_phase(phase: usize, action: &ActionMotionSpec) -> usize {
+    if phase == 0 {
+        return 0;
+    }
+
+    let lower = action.start.max(1);
+    let mut upper = phase;
+    if let Some(duration) = action.duration {
+        let last_active = action.start.saturating_add(duration).saturating_sub(1);
+        upper = upper.min(last_active);
+    }
+    if upper < lower {
+        return 0;
+    }
+
+    let first_trigger = if lower <= action.start {
+        action.start
+    } else {
+        let offset = lower - action.start;
+        let steps = offset.div_ceil(action.interval);
+        action.start + steps * action.interval
+    };
+    if first_trigger > upper {
+        return 0;
+    }
+
+    1 + ((upper - first_trigger) / action.interval)
+}
+
+fn apply_motion(lines: &mut Vec<String>, direction: MotionDirection, steps: usize) {
+    if lines.is_empty() {
+        return;
+    }
+
+    match direction {
+        MotionDirection::Left | MotionDirection::Right => {
+            for line in lines {
+                *line = shifted_line(line, direction, steps);
+            }
+        }
+        MotionDirection::Up => {
+            for _ in 0..steps {
+                lines.remove(0);
+                lines.push(String::new());
+            }
+        }
+        MotionDirection::Down => {
+            for _ in 0..steps {
+                lines.pop();
+                lines.insert(0, String::new());
+            }
+        }
+    }
+}
+
+fn shifted_line(line: &str, direction: MotionDirection, steps: usize) -> String {
+    let mut chars = line.chars().collect::<Vec<_>>();
+    if chars.is_empty() {
+        return String::new();
+    }
+
+    for _ in 0..steps {
+        match direction {
+            MotionDirection::Left => {
+                chars.remove(0);
+                chars.push(' ');
+            }
+            MotionDirection::Right => {
+                chars.pop();
+                chars.insert(0, ' ');
+            }
+            MotionDirection::Up | MotionDirection::Down => {}
+        }
+    }
+
+    chars.into_iter().collect()
 }
 
 pub fn render_frame_to_ansi(frame: &RenderFrame) -> String {
@@ -358,14 +767,25 @@ fn lines_to_plain_text(lines: &[RenderLine]) -> String {
     output
 }
 
-fn style_at(spec: &TextFrameSpec, index: usize) -> RenderStyle {
+fn style_at(spec: &TextFrameSpec, index: usize, sequence_phase: usize) -> RenderStyle {
+    let sequence_index = index.saturating_add(sequence_phase);
     if spec.tier == CapabilityTierName::Plain {
         return RenderStyle::default();
     }
 
     RenderStyle {
-        fg: sequence_color_at(spec.fg_sequence.as_deref(), index, spec.cycle_sequences).cloned(),
-        bg: sequence_color_at(spec.bg_sequence.as_deref(), index, spec.cycle_sequences).cloned(),
+        fg: sequence_color_at(
+            spec.fg_sequence.as_deref(),
+            sequence_index,
+            spec.cycle_sequences,
+        )
+        .cloned(),
+        bg: sequence_color_at(
+            spec.bg_sequence.as_deref(),
+            sequence_index,
+            spec.cycle_sequences,
+        )
+        .cloned(),
     }
 }
 
@@ -455,18 +875,20 @@ fn color_to_ansi(color: &ColorOrClear, foreground: bool) -> String {
 #[cfg(test)]
 mod tests {
     use pal_core::{
-        Anchor, CapabilityTierName, ClearPolicy, ClipPolicy, ColorOrClear, FillLineTarget,
-        HandoffNeighborResolution, HeightMode, MaterializationDiagnostic, MaterializedDocument,
-        OverflowFragment, OverflowFragmentKind, OverflowMode, PlaceholderOverflowApplication,
-        RenderTarget, RestoreMode, RestorePolicy, RunSpec, ScopeOverflowApplication, Span,
-        WidthMode,
+        Action, ActionKind, Anchor, CapabilityTierName, ClearPolicy, ClipPolicy, ColorOrClear,
+        FillLineTarget, HandoffNeighborResolution, HeightMode, MaterializationDiagnostic,
+        MaterializedDocument, OverflowFragment, OverflowFragmentKind, OverflowMode,
+        PlaceholderOverflowApplication, RenderTarget, RepresentationRequirement, RestoreMode,
+        RestorePolicy, RunSpec, ScopeOverflowApplication, Span, WidthMode,
     };
 
     use super::{
-        ClearPlan, RenderArea, RenderBuffer, RenderLine, RenderPlacement, RenderSegment,
-        RenderStyle, RestorePlan, StaticRenderSpec, TextFrameSpec, compose_materialized_frame,
-        compose_materialized_scene, compose_static_frame, compose_text_scene, render_frame_to_ansi,
-        render_scene_to_ansi, render_static_text,
+        ActionMotionSpec, ClearPlan, MotionActionKind, MotionDirection, RenderArea, RenderBuffer,
+        RenderLine, RenderPlacement, RenderSegment, RenderStyle, RestorePlan, StaticRenderSpec,
+        TextFrameSpec, apply_motion_actions_to_text, compose_materialized_frame,
+        compose_materialized_scene, compose_materialized_scene_with_phase_and_actions,
+        compose_static_frame, compose_text_scene, compose_text_scene_with_phase,
+        extract_motion_actions, render_frame_to_ansi, render_scene_to_ansi, render_static_text,
     };
 
     fn sample_span() -> Span {
@@ -780,6 +1202,29 @@ mod tests {
     }
 
     #[test]
+    fn sequence_phase_advances_colors_across_frames() {
+        let spec = TextFrameSpec::from(&StaticRenderSpec {
+            text: "ab".to_string(),
+            fg_sequence: Some(vec![ColorOrClear::Rgb(1, 2, 3), ColorOrClear::Rgb(4, 5, 6)]),
+            bg_sequence: None,
+            tier: CapabilityTierName::Full,
+            cycle_sequences: true,
+        });
+
+        let frame_zero = compose_text_scene_with_phase(&spec, 0);
+        let frame_one = compose_text_scene_with_phase(&spec, 1);
+
+        assert_eq!(
+            render_scene_to_ansi(&frame_zero),
+            "\u{1b}[38;2;1;2;3ma\u{1b}[38;2;4;5;6mb\u{1b}[0m"
+        );
+        assert_eq!(
+            render_scene_to_ansi(&frame_one),
+            "\u{1b}[38;2;4;5;6ma\u{1b}[38;2;1;2;3mb\u{1b}[0m"
+        );
+    }
+
+    #[test]
     fn bg_sequence_cycles_independently() {
         let rendered = render_static_text(&StaticRenderSpec {
             text: "abc".to_string(),
@@ -873,5 +1318,148 @@ mod tests {
             rendered,
             "\u{1b}[38;2;1;2;3ma\u{1b}[38;2;4;5;6mb\nc\u{1b}[0m"
         );
+    }
+
+    #[test]
+    fn extracts_supported_motion_actions_and_ignores_unsupported() {
+        let actions = vec![
+            Action {
+                id: "left".to_string(),
+                kind: ActionKind::Custom("shift_left".to_string()),
+                start_at_ms: None,
+                duration_ms: None,
+                easing: None,
+                params: [("frame_interval".to_string(), "2".to_string())]
+                    .into_iter()
+                    .collect(),
+                requires_representation: RepresentationRequirement::SegmentGrid,
+            },
+            Action {
+                id: "noop".to_string(),
+                kind: ActionKind::Move,
+                start_at_ms: None,
+                duration_ms: None,
+                easing: None,
+                params: Default::default(),
+                requires_representation: RepresentationRequirement::CharGrid,
+            },
+            Action {
+                id: "up".to_string(),
+                kind: ActionKind::Custom("shift_up".to_string()),
+                start_at_ms: None,
+                duration_ms: None,
+                easing: None,
+                params: [
+                    ("frame_start".to_string(), "1".to_string()),
+                    ("frame_duration".to_string(), "2".to_string()),
+                ]
+                .into_iter()
+                .collect(),
+                requires_representation: RepresentationRequirement::SegmentGrid,
+            },
+        ];
+
+        assert_eq!(
+            extract_motion_actions(&actions),
+            vec![
+                ActionMotionSpec {
+                    kind: MotionActionKind::Shift(MotionDirection::Left),
+                    interval: 2,
+                    start: 0,
+                    duration: None
+                },
+                ActionMotionSpec {
+                    kind: MotionActionKind::Shift(MotionDirection::Up),
+                    interval: 1,
+                    start: 1,
+                    duration: Some(2)
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn applies_motion_actions_to_text_with_order_and_windows() {
+        let actions = vec![
+            ActionMotionSpec {
+                kind: MotionActionKind::Shift(MotionDirection::Left),
+                interval: 1,
+                start: 1,
+                duration: Some(2),
+            },
+            ActionMotionSpec {
+                kind: MotionActionKind::Shift(MotionDirection::Up),
+                interval: 2,
+                start: 2,
+                duration: None,
+            },
+        ];
+
+        let transformed = apply_motion_actions_to_text("ab\ncd\nef", &actions, 4);
+        assert_eq!(transformed, "  \n\n");
+    }
+
+    #[test]
+    fn compose_materialized_scene_with_phase_and_actions_preserves_color_phase() {
+        let document = materialized_document(vec!["ab"], OverflowMode::Clip, Vec::new());
+        let actions = vec![ActionMotionSpec {
+            kind: MotionActionKind::Shift(MotionDirection::Left),
+            interval: 1,
+            start: 1,
+            duration: None,
+        }];
+
+        let scene = compose_materialized_scene_with_phase_and_actions(
+            &document,
+            RenderPlacement::from(&RenderTarget::default()),
+            CapabilityTierName::Full,
+            Some(vec![ColorOrClear::Rgb(1, 2, 3), ColorOrClear::Rgb(4, 5, 6)]),
+            None,
+            true,
+            &actions,
+            1,
+        );
+
+        assert_eq!(
+            render_scene_to_ansi(&scene),
+            "\u{1b}[38;2;4;5;6mb\u{1b}[38;2;1;2;3m \u{1b}[0m"
+        );
+    }
+
+    #[test]
+    fn blink_alternates_visible_and_blank() {
+        let action = ActionMotionSpec {
+            kind: MotionActionKind::Blink,
+            interval: 1,
+            start: 0,
+            duration: None,
+        };
+        assert_eq!(apply_motion_actions_to_text("ab", &[action], 1), "");
+        assert_eq!(apply_motion_actions_to_text("ab", &[action], 2), "ab");
+    }
+
+    #[test]
+    fn bounce_horizontal_changes_direction_over_frames() {
+        let action = ActionMotionSpec {
+            kind: MotionActionKind::BounceHorizontal,
+            interval: 1,
+            start: 0,
+            duration: None,
+        };
+        let frame_2 = apply_motion_actions_to_text("ab", &[action], 2);
+        let frame_8 = apply_motion_actions_to_text("ab", &[action], 8);
+        assert_ne!(frame_2, frame_8);
+    }
+
+    #[test]
+    fn wave_horizontal_offsets_lines_differently() {
+        let action = ActionMotionSpec {
+            kind: MotionActionKind::WaveHorizontal,
+            interval: 1,
+            start: 0,
+            duration: None,
+        };
+        let frame = apply_motion_actions_to_text("a\nb", &[action], 1);
+        assert_eq!(frame, " a\n  b");
     }
 }

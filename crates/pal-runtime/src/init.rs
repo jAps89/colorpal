@@ -215,6 +215,45 @@ mod tests {
     }
 
     #[test]
+    fn init_seeds_minimal_playable_default_catalog() {
+        let root = unique_temp_dir("playable-defaults");
+        let config_dir = root.join("config");
+        let data_dir = root.join("data");
+        let cwd = root.join("project");
+        fs::create_dir_all(&cwd).expect("create cwd");
+
+        let paths = ProjectPaths::from_dirs(config_dir, data_dir, &cwd);
+        initialize_workspace(&paths).expect("init should succeed");
+
+        let object_catalog =
+            pal_core::read_object_catalog(&paths.objects_file).expect("read object catalog");
+        let text_object = object_catalog
+            .text_objects
+            .iter()
+            .find(|text_object| text_object.name == "hello")
+            .expect("default text object exists");
+        let color_pack_ref = text_object
+            .color_packs
+            .first()
+            .expect("default text object has color pack");
+        let style = pal_core::resolve_color_pack_style(&object_catalog, &color_pack_ref.id)
+            .expect("default color pack resolves");
+
+        assert_eq!(object_catalog.palettes.len(), 1);
+        assert_eq!(object_catalog.color_packs.len(), 1);
+        assert_eq!(object_catalog.text_objects.len(), 1);
+        assert!(
+            object_catalog
+                .randomizer_profiles
+                .iter()
+                .any(|profile| profile.name == "matrix")
+        );
+        assert_eq!(text_object.text, "Hello");
+        assert_eq!(style.fg_sequence, object_catalog.palettes[0].fg_sequence);
+        assert_eq!(style.bg_sequence, None);
+    }
+
+    #[test]
     fn init_skips_existing_files() {
         let root = unique_temp_dir("skip");
         let config_dir = root.join("config");

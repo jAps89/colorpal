@@ -2,7 +2,7 @@ use thiserror::Error;
 
 use crate::{
     ColorOrClear, ColorPack, ColorPackSelectionPolicy, ContainerMetadata, ObjectCatalog, Palette,
-    TextObject, ValidationError,
+    RandomizerProfile, TextObject, ValidationError,
 };
 
 pub const DEFAULT_CONTAINER_ID: &str = "default";
@@ -22,6 +22,8 @@ pub enum CatalogError {
     ColorPackNotFound { name: String },
     #[error("text object `{name}` not found")]
     TextObjectNotFound { name: String },
+    #[error("randomizer profile `{name}` not found")]
+    RandomizerProfileNotFound { name: String },
     #[error("colorpack palette reference `{palette_name}` does not exist")]
     MissingPaletteReference { palette_name: String },
     #[error(transparent)]
@@ -103,6 +105,63 @@ pub fn ensure_default_containers(object_catalog: &mut ObjectCatalog) {
     ensure_default_container(&mut object_catalog.color_pack_containers);
     ensure_default_container(&mut object_catalog.text_object_containers);
     ensure_default_container(&mut object_catalog.grid_object_containers);
+}
+
+pub fn list_randomizer_profile_names(object_catalog: &ObjectCatalog) -> Vec<String> {
+    let mut names = object_catalog
+        .randomizer_profiles
+        .iter()
+        .map(|profile| profile.name.clone())
+        .collect::<Vec<_>>();
+    names.sort();
+    names
+}
+
+pub fn get_randomizer_profile<'a>(
+    object_catalog: &'a ObjectCatalog,
+    name: &str,
+) -> Result<&'a RandomizerProfile, CatalogError> {
+    object_catalog
+        .randomizer_profiles
+        .iter()
+        .find(|profile| profile.name == name)
+        .ok_or_else(|| CatalogError::RandomizerProfileNotFound {
+            name: name.to_string(),
+        })
+}
+
+pub fn save_randomizer_profile(
+    object_catalog: &mut ObjectCatalog,
+    profile: RandomizerProfile,
+) -> Result<(), CatalogError> {
+    ensure_default_containers(object_catalog);
+    profile.validate()?;
+    if let Some(existing) = object_catalog
+        .randomizer_profiles
+        .iter_mut()
+        .find(|existing| existing.name == profile.name)
+    {
+        *existing = profile;
+    } else {
+        object_catalog.randomizer_profiles.push(profile);
+    }
+    Ok(())
+}
+
+pub fn delete_randomizer_profile(
+    object_catalog: &mut ObjectCatalog,
+    name: &str,
+) -> Result<(), CatalogError> {
+    let before = object_catalog.randomizer_profiles.len();
+    object_catalog
+        .randomizer_profiles
+        .retain(|profile| profile.name != name);
+    if object_catalog.randomizer_profiles.len() == before {
+        return Err(CatalogError::RandomizerProfileNotFound {
+            name: name.to_string(),
+        });
+    }
+    Ok(())
 }
 
 pub fn list_palette_names(object_catalog: &ObjectCatalog) -> Vec<String> {
@@ -397,7 +456,41 @@ fn bg_sequence(palette: &Palette) -> Option<Vec<ColorOrClear>> {
 
 #[cfg(test)]
 mod tests {
+    use crate::{RandomizerActionKind, U16Range};
+
     use super::*;
+
+    #[test]
+    fn saves_lists_gets_and_deletes_randomizer_profiles() {
+        let mut object_catalog = ObjectCatalog::default();
+        let profile = RandomizerProfile {
+            name: "matrix".to_string(),
+            action_pool: vec![RandomizerActionKind::Blink],
+            interval_range: U16Range { min: 1, max: 2 },
+            start_range: U16Range { min: 0, max: 1 },
+            duration_range: U16Range { min: 1, max: 3 },
+            duration_optional: true,
+            action_count_range: U16Range { min: 1, max: 1 },
+            phase_offset_range: U16Range { min: 1, max: 4 },
+        };
+
+        save_randomizer_profile(&mut object_catalog, profile.clone()).expect("save profile");
+        assert_eq!(
+            list_randomizer_profile_names(&object_catalog),
+            vec!["matrix"]
+        );
+        assert_eq!(
+            get_randomizer_profile(&object_catalog, "matrix").expect("get profile"),
+            &profile
+        );
+
+        delete_randomizer_profile(&mut object_catalog, "matrix").expect("delete profile");
+        assert!(list_randomizer_profile_names(&object_catalog).is_empty());
+        assert!(matches!(
+            get_randomizer_profile(&object_catalog, "matrix"),
+            Err(CatalogError::RandomizerProfileNotFound { .. })
+        ));
+    }
 
     #[test]
     fn parse_color_accepts_clear_and_rgb_forms() {
@@ -505,6 +598,7 @@ mod tests {
                 color_pack_selection_policy: ColorPackSelectionPolicy::Static,
                 grid_bindings: Vec::new(),
                 grid_subtrees: Vec::new(),
+                uniform_grid_target: None,
                 overflow_policy: crate::OverflowMode::Clip,
                 render_policy: crate::RenderPolicy::default(),
                 run_spec: None,

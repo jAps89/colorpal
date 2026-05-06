@@ -10,4 +10,10 @@ pub enum ValidationError {
     EmptyPalette,
     #[error("color pack must reference at least one palette source")]
     EmptyColorPackSource,
+    #[error("{label} has invalid bounds (min={min}, max={max})")]
+    InvalidRange { label: String, min: u16, max: u16 },
+    #[error("randomizer profile action pool must not be empty")]
+    EmptyRandomizerActionPool,
+    #[error("randomizer profile interval range must be >= 1")]
+    InvalidRandomizerInterval,
 }

@@ -77,6 +77,8 @@ pub struct ObjectCatalog {
     pub color_packs: Vec<ColorPack>,
     pub text_objects: Vec<TextObject>,
     pub grid_objects: Vec<GridObject>,
+    #[serde(default)]
+    pub randomizer_profiles: Vec<RandomizerProfile>,
 }
 
 impl Default for ObjectCatalog {
@@ -91,7 +93,76 @@ impl Default for ObjectCatalog {
             color_packs: Vec::new(),
             text_objects: Vec::new(),
             grid_objects: Vec::new(),
+            randomizer_profiles: Vec::new(),
         }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+pub struct U16Range {
+    pub min: u16,
+    pub max: u16,
+}
+
+impl U16Range {
+    pub fn validate(&self, label: &'static str) -> Result<(), ValidationError> {
+        if self.min > self.max {
+            return Err(ValidationError::InvalidRange {
+                label: label.to_string(),
+                min: self.min,
+                max: self.max,
+            });
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum RandomizerActionKind {
+    ShiftLeft,
+    ShiftRight,
+    ShiftUp,
+    ShiftDown,
+    BounceHorizontal,
+    BounceVertical,
+    Blink,
+    WaveHorizontal,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+pub struct RandomizerProfile {
+    pub name: String,
+    #[serde(default)]
+    pub action_pool: Vec<RandomizerActionKind>,
+    pub interval_range: U16Range,
+    pub start_range: U16Range,
+    pub duration_range: U16Range,
+    #[serde(default = "default_true")]
+    pub duration_optional: bool,
+    pub action_count_range: U16Range,
+    pub phase_offset_range: U16Range,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl RandomizerProfile {
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        validate_name("randomizer profile", &self.name)?;
+        if self.action_pool.is_empty() {
+            return Err(ValidationError::EmptyRandomizerActionPool);
+        }
+        self.interval_range.validate("interval_range")?;
+        self.start_range.validate("start_range")?;
+        self.duration_range.validate("duration_range")?;
+        self.action_count_range.validate("action_count_range")?;
+        self.phase_offset_range.validate("phase_offset_range")?;
+        if self.interval_range.min == 0 {
+            return Err(ValidationError::InvalidRandomizerInterval);
+        }
+        Ok(())
     }
 }
 
@@ -208,6 +279,14 @@ pub struct GridSubtreeRef {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+pub struct UniformGridTarget {
+    pub rows: u16,
+    pub cols: u16,
+    pub cell_row: u16,
+    pub cell_col: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum OverflowMode {
     Clip,
@@ -237,6 +316,7 @@ pub struct TextObject {
     pub color_pack_selection_policy: ColorPackSelectionPolicy,
     pub grid_bindings: Vec<GridBinding>,
     pub grid_subtrees: Vec<GridSubtreeRef>,
+    pub uniform_grid_target: Option<UniformGridTarget>,
     pub overflow_policy: OverflowMode,
     pub render_policy: RenderPolicy,
     pub run_spec: Option<RunSpec>,

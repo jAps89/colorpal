@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "project_root": "/home/jlnx/Workspace/dev/prj/colorpal",
+  "session_identity": {
+    "terminal_kind": "unknown_ansi",
+    "term": "xterm-256color",
+    "tmux_layer": false,
+    "tty": null,
+    "shell_pid": 30979
+  }
+}

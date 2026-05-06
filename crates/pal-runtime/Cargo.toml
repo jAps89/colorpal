@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+crossterm.workspace = true
 directories.workspace = true
 pal-core = { path = "../pal-core" }
 pal-render = { path = "../pal-render" }
